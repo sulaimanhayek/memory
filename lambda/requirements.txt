@@ -1,0 +1,17 @@
+# Pinned versions bundled into function.zip (Python 3.12, Linux x86_64)
+annotated-types==0.7.0
+anthropic==0.84.0
+anyio==4.14.2
+certifi==2026.11.20
+distro==1.9.0
+docstring-parser==0.17.0
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.28.1
+idna==3.22
+jiter==0.13.0
+pydantic==2.12.5
+pydantic-core==2.41.5
+sniffio==1.3.1
+typing-extensions==4.15.0
+typing-inspection==0.4.2

@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react'
 
 const API_URL = import.meta.env.VITE_CHAT_API_URL || 'http://localhost:8000'
 const API_KEY = import.meta.env.VITE_CHAT_API_KEY || ''
+const MAX_QUESTION_CHARS = 500 // keep in sync with lambda/handler.py
 
 export default function Chat() {
   const [messages, setMessages] = useState([
@@ -75,6 +76,7 @@ export default function Chat() {
           value={input}
           onChange={(e) => setInput(e.target.value)}
           placeholder="Ask about the thesis..."
+          maxLength={MAX_QUESTION_CHARS}
           disabled={loading}
         />
         <button type="submit" disabled={loading}>

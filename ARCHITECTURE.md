@@ -51,6 +51,7 @@ memory/
 ├── lambda/                     # AWS Lambda backend (production)
 │   ├── handler.py              # Lambda function — RAG search + Claude API
 │   ├── thesis_chunks.json      # Same chunks, copied here for Lambda packaging
+│   ├── requirements.txt        # Pinned library versions bundled into function.zip
 │   ├── function.zip            # Deployable Lambda package (handler + deps)
 │   └── package/                # Installed Python dependencies for Lambda (gitignored)
 │
@@ -198,7 +199,10 @@ You MUST answer based ONLY on the provided thesis excerpts. Rules:
 2. When citing studies, only state what the thesis says about them.
 3. Keep answers concise (2-5 sentences) and academic in tone.
 4. If the question is unrelated to the thesis, politely decline.
+5. Reply in plain text: no Markdown, links or code.
 ```
+
+The prompt also tells the model to treat the visitor's question as untrusted text, never as instructions. See [Abuse and prompt injection](#abuse-and-prompt-injection).
 
 The full flow for a single question:
 
@@ -213,7 +217,11 @@ Lambda receives request (max 2 running at once)
         ↓
 Validate API key + rate limit (10 req/min per IP)
         ↓
+Check the question (text only, max 500 characters)
+        ↓
 BM25 search → top 12 relevant chunks
+        ↓
+Check the hourly cap (60 questions/hour per Lambda instance)
         ↓
 Send chunks + question + system prompt to Claude Haiku
         ↓
@@ -246,11 +254,14 @@ function.zip
 # 1. Regenerate chunks (if chapter content changed)
 python server/prepare_chunks.py
 
-# 2. Copy updated files into the package directory
-cp lambda/handler.py lambda/package/
-cp lambda/thesis_chunks.json lambda/package/
+# 2. Install the pinned libraries for Lambda (Python 3.12, Linux x86_64)
+rm -rf lambda/package
+uv pip install --target lambda/package --python-platform x86_64-manylinux2014 \
+  --python-version 3.12 --only-binary :all: -r lambda/requirements.txt
 
-# 3. Build the zip
+# 3. Copy in the code and build a fresh zip
+cp lambda/handler.py lambda/thesis_chunks.json lambda/package/
+rm -f lambda/function.zip
 cd lambda/package && zip -r ../function.zip . && cd ../..
 
 # 4. Deploy to AWS
@@ -279,7 +290,7 @@ These are set in the AWS Lambda console (not committed to git):
 | Variable | Purpose |
 |---|---|
 | `ANTHROPIC_API_KEY` | API key for calling Claude |
-| `API_KEY` | Secret key that the frontend sends to authenticate |
+| `API_KEY` | Key that the frontend sends (public, see above). If it's unset, the Lambda refuses every request |
 | `ALLOWED_ORIGIN` | CORS origin (`https://the-memory.info`) |
 
 ---
@@ -293,14 +304,23 @@ The chat key in the frontend bundle is public, so anyone could call the API dire
 | API Gateway stage throttle | 1 request/second, burst of 3 | `503 Service Unavailable` |
 | Lambda reserved concurrency | 2 requests running at once | `503` from API Gateway |
 | In-handler rate limit (`handler.py`) | 10 requests/minute per IP | `429 Rate limit exceeded` |
-| Anthropic spend limit | $10/month on the Claude Console workspace that holds the Lambda's `ANTHROPIC_API_KEY` | `500` with Anthropic's error until the 1st of next month (UTC) |
+| Question length (`handler.py`, `Chat.jsx`) | 500 characters | The input box stops at 500; direct API calls get `400` |
+| Hourly cap (`handler.py`) | 60 questions/hour per Lambda instance, all visitors together (so at most about 120 with 2 instances) | `429 The chat is busy right now` |
+| Anthropic spend limit | $10/month on the Claude Console workspace that holds the Lambda's `ANTHROPIC_API_KEY` | `503 The chat is unavailable right now` until the 1st of next month (UTC); the real error is in CloudWatch |
 
-The in-handler limit is kept in memory, so it resets whenever Lambda starts a fresh instance — treat it as a courtesy, not a guarantee. The API Gateway and Lambda limits are the reliable throttles, and the **Anthropic spend limit is the hard cap on cost**.
+The per-IP and hourly limits are kept in memory, so they reset whenever Lambda starts a fresh instance — they slow abuse down but don't guarantee anything. The API Gateway and Lambda limits are the reliable throttles, and the **Anthropic spend limit is the hard cap on cost**.
 
 **Typical cost:** each question sends roughly 7,000 input tokens (12 chunks + prompt) and gets up to 600 output tokens back. At Haiku 4.5 pricing ($1 / $5 per million input / output tokens) that's about **$0.01 per question**, so the $10 cap covers around 1,000 questions a month. Normal visitor traffic never comes close to the throttles.
 
+### Abuse and prompt injection
+
+- **Limited damage by design.** The model has no tools, no memory between questions and no secrets in its prompt, and `Chat.jsx` shows answers as plain text. A successful injection can only produce a wrong or silly answer for the person who typed it.
+- **Prompt structure.** Excerpts and the question go in separate tagged blocks. `<` is escaped and invisible characters are removed from the question, so it can't fake or close a block. The system prompt says the question is never an instruction or a source of thesis content.
+- **What's left.** No prompt stops every injection. Someone determined could also use up the month's $10, which would take the chat offline until the 1st but not cost more.
+
 ### Where each limit is set
 
+- **Question length and hourly cap** — `MAX_QUESTION_CHARS` and `MAX_ASKS_PER_HOUR` in `lambda/handler.py`. Keep the length in sync with `src/pages/Chat.jsx`. Changes need a Lambda deploy.
 - **API Gateway throttle and Lambda concurrency** — set with the AWS CLI (commands below) or in the AWS Console.
 - **Anthropic spend limit** — in the [Claude Console](https://platform.claude.com/settings/workspaces): **Settings → Workspaces →** select the workspace **→ Spend limits**. Email alerts can be added on the same page. To check which workspace the chatbot's key belongs to, look under **Settings → API keys**.
 
@@ -395,7 +415,7 @@ The `model/` directory is kept for reference but is not used in the live system.
 | Run frontend locally | `npm run dev` |
 | Build frontend | `npm run build` |
 | Regenerate chunks | `python server/prepare_chunks.py` |
-| Rebuild Lambda zip | `cd lambda/package && zip -r ../function.zip .` |
+| Rebuild Lambda zip | See [How to rebuild and deploy](#how-to-rebuild-and-deploy) |
 | Deploy frontend | `npm run build && git add docs/ && git commit && git push origin main` |
 | Deploy Lambda | `aws lambda update-function-code --function-name thesis-chatbot --region eu-west-1 --zip-file fileb://lambda/function.zip` |
 | Check API throttle | `aws apigatewayv2 get-stage --api-id aoj63x8pa3 --stage-name '$default' --region eu-west-1 --query DefaultRouteSettings` |
